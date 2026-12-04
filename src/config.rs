@@ -476,6 +476,26 @@ pub fn get_online_state() -> i64 {
     *ONLINE.lock().unwrap().values().max().unwrap_or(&0)
 }
 
+/// 目录名是否为自更新的版本目录形态：`<name>-v<数字>[.<数字>...][-N]`
+/// （`-N` 是同版本重复推送时 `unique_dir` 加的序号）。
+/// 只认最后一个 `-v` 之后全为数字与点的写法，避免把 `x86-64` 之类当成版本。
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn is_version_dir_name(name: &str) -> bool {
+    let Some(idx) = name.rfind("-v") else {
+        return false;
+    };
+    let mut tail = &name[idx + 2..];
+    if let Some(pos) = tail.rfind('-') {
+        let seq = &tail[pos + 1..];
+        if !seq.is_empty() && seq.chars().all(|c| c.is_ascii_digit()) {
+            tail = &tail[..pos];
+        }
+    }
+    !tail.is_empty()
+        && tail.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && tail.chars().any(|c| c.is_ascii_digit())
+}
+
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn patch(path: PathBuf) -> PathBuf {
     if let Some(_tmp) = path.to_str() {
@@ -767,6 +787,37 @@ impl Config {
         }
     }
 
+    /// 便携安装根目录（exe 所在层级），供日志落点使用。
+    ///
+    /// 自更新把运行目录固定为 `<base>/current` 之后，安装根路径长期不变，
+    /// 日志写进 `<base>/logs` 就能在远程取证时按固定位置取到。
+    ///
+    /// 识别规则：
+    ///   - `<base>/current/<exe>`             → `<base>`
+    ///   - `<base>/<name>-v<ver>[-N]/<exe>`   → `<base>`（历史版本目录形态）
+    ///   - `<base>/<exe>`                     → `<base>`
+    ///
+    /// 结果必须位于用户主目录下；`/usr/bin`、`Program Files`、AppImage 的
+    /// `/tmp/.mount_*` 挂载点都会被排除，调用方回退原路径。
+    fn portable_install_base() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let dir = exe.parent()?;
+        let dir_name = dir.file_name()?.to_string_lossy().to_string();
+        let base = if dir_name == "current" || is_version_dir_name(&dir_name) {
+            dir.parent()?.to_path_buf()
+        } else {
+            dir.to_path_buf()
+        };
+        if base.as_os_str().is_empty() {
+            return None;
+        }
+        let home = Self::get_home();
+        if home.as_os_str().is_empty() || !base.starts_with(&home) {
+            return None;
+        }
+        Some(base)
+    }
+
     /// Get the log directory path.
     ///
     /// # Security Note
@@ -784,6 +835,15 @@ impl Config {
         }
         #[cfg(target_os = "linux")]
         {
+            // 绿色目录版（~/yy-desk/current/yy-desk）：日志写安装根 logs/，
+            // 随程序目录走、路径固定，远程取证不用猜版本目录名。
+            // 系统安装（/usr/bin）与 AppImage（/tmp/.mount_*）不在 home 下，回退原路径。
+            if let Some(base) = Self::portable_install_base() {
+                let path = base.join("logs");
+                if std::fs::create_dir_all(&path).is_ok() {
+                    return path;
+                }
+            }
             let mut path = Self::get_home();
             path.push(format!(".local/share/logs/{}", *APP_NAME.read().unwrap()));
             std::fs::create_dir_all(&path).ok();
@@ -798,9 +858,17 @@ impl Config {
         }
         #[cfg(target_os = "windows")]
         {
-            // 日志放用户目录 .yy_light\log：资源管理器直接可见，便于远程取证时复制；
+            // 绿色版（<base>\current\rustdesk.exe）：日志写安装根 logs\，与程序同处，
+            // 更新换版不影响落点。安装版（Program Files）不在 home 下 → 回退原路径。
+            if let Some(base) = Self::portable_install_base() {
+                let path = base.join("logs");
+                if std::fs::create_dir_all(&path).is_ok() {
+                    return path;
+                }
+            }
+            // 回退：日志放用户目录 .yy_light\log，资源管理器直接可见，便于远程取证时复制；
             // 不放 AppData（隐藏目录）。服务账户（SYSTEM）的 home 经 patch 转到
-            // ServiceProfiles\LocalService。Linux 走下方 ~/.local/share/logs 分支不变。
+            // ServiceProfiles\LocalService。
             let mut path = patch(Self::get_home());
             path.push(format!(".{}", *APP_NAME.read().unwrap()));
             path.push("log");
