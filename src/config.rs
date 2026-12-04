@@ -799,6 +799,9 @@ impl Config {
     ///
     /// 结果必须位于用户主目录下；`/usr/bin`、`Program Files`、AppImage 的
     /// `/tmp/.mount_*` 挂载点都会被排除，调用方回退原路径。
+    /// 仅 linux/windows 编译：只有这两个平台的 log_path 分支使用；
+    /// Android/iOS/macOS 下不存在该函数，也不会被引用。
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn portable_install_base() -> Option<PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let dir = exe.parent()?;
