@@ -291,6 +291,7 @@ enum ControlKey {
   Power = 79; // mainly used on mobile devices as controlled side
   CtrlAltDel = 100;
   LockScreen = 101;
+  RotateScreen = 102; // yy: 旋转被控端屏幕方向（Alt+R 触发，四向循环）
 }
 
 message KeyEvent {
